@@ -87,6 +87,7 @@ input{width:11em}input::placeholder{color:var(--dim)}
 .nm span{display:block;font-size:12px;color:var(--mute)}
 .tag{font:600 10px Inter,sans-serif;padding:2px 6px;border-radius:5px;background:var(--s3);color:var(--mute)}
 .tag.t{background:rgba(255,181,71,.14);color:var(--amber)}
+.tag.w{background:rgba(255,77,109,.14);color:var(--dn)}
 .sp{width:110px;height:34px;display:block}
 .pr{text-align:right;font-weight:600;white-space:nowrap;transition:color .5s}
 .pr.fu{color:var(--up)}.pr.fd{color:var(--dn)}
@@ -171,6 +172,7 @@ footer{color:var(--dim);font-size:12px;padding-block:10px 30px}
         <div class="filters">
           <div class="pills" id="ord" role="group" aria-label="Orden"><button class="u" data-v="up" aria-pressed="true">Ganadoras</button><button class="d" data-v="down" aria-pressed="false">Perdedoras</button><button data-v="vol" aria-pressed="false">Volumen</button></div>
           <div class="pills" id="kind" role="group" aria-label="Tipo"><button data-v="all" aria-pressed="true">Todo</button><button data-v="Cripto" aria-pressed="false">Cripto</button><button data-v="TradFi" aria-pressed="false">TradFi</button></div>
+          <div class="pills" id="liq" role="group" aria-label="Liquidez"><button data-v="1" aria-pressed="true" title="Oculta pares con spread mayor a 0,15% o menos de 2.000 operaciones en 24 h">Solo líquidas</button><button data-v="0" aria-pressed="false">Todas</button></div>
           <select id="minv" aria-label="Volumen mínimo"><option value="0">Vol. todo</option><option value="1e6" selected>Vol. &gt; 1M</option><option value="1e7">Vol. &gt; 10M</option><option value="1e8">Vol. &gt; 100M</option></select>
           <input id="q" type="search" placeholder="Buscar moneda" aria-label="Buscar">
         </div>
@@ -191,7 +193,7 @@ footer{color:var(--dim);font-size:12px;padding-block:10px 30px}
       <p class="dnote" id="dN"></p>
     </section>
   </section>
-  <footer>Datos en vivo de Binance (futuros perpetuos USDⓈ-M y spot contra USDT), directo desde tu navegador. La lista se reordena cada 3 segundos. No es asesoramiento financiero.</footer>
+  <footer>Datos en vivo de Binance (futuros perpetuos USDⓈ-M y spot contra USDT), directo desde tu navegador. La lista se reordena cada 3 segundos. Que algo haya subido mucho en 24 h no dice nada de lo que va a hacer después: esta lista muestra movimientos, no oportunidades. Los costos son estimados con comisiones de nivel base. No es asesoramiento financiero.</footer>
 </div></div>
 <div class="scrim" id="scrim"></div>
 
@@ -207,7 +209,9 @@ const SRC={
  spot:{rest:'https://data-api.binance.vision/api/v3',ws:'wss://data-stream.binance.vision/ws/!miniTicker@arr'}};
 const TAPE=['BTC','ETH','SOL','BNB','XRP','DOGE','PAXG'];
 const PAL=['#8b7bff','#1fd39a','#ffb547','#4fc3ff','#ff6fb1'];
-let st=Object.assign({mk:'futures',kind:'all',ord:'up',minv:'1e6'},ls.get('arbrador_mkt2',{}));
+let st=Object.assign({mk:'futures',kind:'all',ord:'up',minv:'1e6',liq:true},ls.get('arbrador_mkt2',{}));
+// Costos estimados: comisión taker de nivel base (sin descuentos) y límites para considerar un par líquido.
+const FEE={futures:0.05,spot:0.1},MAXSPR=0.15,MINN=2000;
 const M={futures:new Map(),spot:new Map()};
 let shown=40,sel=null,ws=null,wsTries=0,poll=null,lastMsg=0,hasApi=false,L=[],evoData=[],gid=0;
 const dec=p=>p>=100?2:p>=1?4:p>=0.01?5:7;
@@ -231,13 +235,23 @@ async function snapshot(mk){
  const s=SRC[mk],map=M[mk];
  if(mk==='futures'){
   const [info,tick]=await Promise.all([get(s.rest+'/exchangeInfo'),get(s.rest+'/ticker/24hr')]);
-  const meta=new Map();(info.symbols||[]).forEach(x=>{if(x.contractType!=='PERPETUAL'||x.status!=='TRADING')return;const sub=(x.underlyingSubType||[]).join(' ');meta.set(x.symbol,{base:x.baseAsset,quote:x.quoteAsset,tag:(x.underlyingType&&x.underlyingType!=='COIN')||/tradfi|stock|equity|commodit|index/i.test(sub)?'TradFi':'Cripto'})});
-  tick.forEach(t=>{const m=meta.get(t.symbol);if(!m)return;const o=map.get(t.symbol)||{sym:t.symbol,...m,spark:null};Object.assign(o,{price:+t.lastPrice,chg:+t.priceChangePercent,vol:+t.quoteVolume,high:+t.highPrice,low:+t.lowPrice,open:+t.openPrice});map.set(t.symbol,o)});
+  const meta=new Map();(info.symbols||[]).forEach(x=>{if(!/^(TRADIFI_)?PERPETUAL$/.test(x.contractType)||x.status!=='TRADING')return;const sub=(x.underlyingSubType||[]).join(' ');const tf=x.contractType==='TRADIFI_PERPETUAL'||(x.underlyingType&&x.underlyingType!=='COIN')||/tradfi|stock|equity|etf|commodit|index/i.test(sub);meta.set(x.symbol,{base:x.baseAsset,quote:x.quoteAsset,tag:tf?'TradFi':'Cripto',ut:tf?[x.underlyingType,sub].filter(z=>z&&z!=='COIN').join(' · '):''})});
+  tick.forEach(t=>{const m=meta.get(t.symbol);if(!m)return;const o=map.get(t.symbol)||{sym:t.symbol,...m,spark:null};Object.assign(o,{price:+t.lastPrice,chg:+t.priceChangePercent,vol:+t.quoteVolume,high:+t.highPrice,low:+t.lowPrice,open:+t.openPrice,n:+t.count});map.set(t.symbol,o)});
  }else{
   const tick=await get(s.rest+'/ticker/24hr');
-  tick.forEach(t=>{if(!/USDT$/.test(t.symbol)||!(+t.count>0))return;const o=map.get(t.symbol)||{sym:t.symbol,base:t.symbol.slice(0,-4),quote:'USDT',tag:'Spot',spark:null};Object.assign(o,{price:+t.lastPrice,chg:+t.priceChangePercent,vol:+t.quoteVolume,high:+t.highPrice,low:+t.lowPrice,open:+t.openPrice});map.set(t.symbol,o)});
+  tick.forEach(t=>{if(!/USDT$/.test(t.symbol)||!(+t.count>0))return;const o=map.get(t.symbol)||{sym:t.symbol,base:t.symbol.slice(0,-4),quote:'USDT',tag:'Spot',spark:null};Object.assign(o,{price:+t.lastPrice,chg:+t.priceChangePercent,vol:+t.quoteVolume,high:+t.highPrice,low:+t.lowPrice,open:+t.openPrice,n:+t.count});map.set(t.symbol,o)});
  }
+ await books(mk).catch(()=>{});
 }
+
+// ---- mejor compra y venta del libro: el spread real que pagás al entrar y salir ----
+async function books(mk){
+ const b=await get(SRC[mk].rest+'/ticker/bookTicker'),map=M[mk];
+ b.forEach(t=>{const o=map.get(t.symbol);if(!o)return;const bid=+t.bidPrice,ask=+t.askPrice;if(bid>0&&ask>=bid){o.bid=bid;o.ask=ask;o.spr=(ask-bid)/((ask+bid)/2)*100}});
+}
+// Poca liquidez: spread ancho o pocas operaciones en 24 h. Ahí el % de cambio engaña y salir cuesta caro.
+const thin=x=>(x.spr!=null&&x.spr>MAXSPR)||(x.n!=null&&isFinite(x.n)&&x.n<MINN);
+const rtCost=(x,mk)=>2*FEE[mk]+(x.spr||0);
 
 // ---- en vivo ----
 function connect(){
@@ -255,20 +269,20 @@ function connect(){
 function setLive(on){$('live').className='live'+(on?' on':'');$('liveT').textContent=on?'En vivo':poll?'Cada 10 s':'Reconectando…'}
 
 // ---- lista ----
-function pool(){const mv=+st.minv;return[...M[st.mk].values()].filter(x=>isFinite(x.chg)&&x.price>0&&x.vol>=mv&&(st.mk!=='futures'||st.kind==='all'||x.tag===st.kind))}
+function pool(){const mv=+st.minv;return[...M[st.mk].values()].filter(x=>isFinite(x.chg)&&x.price>0&&x.vol>=mv&&(!st.liq||!thin(x))&&(st.mk!=='futures'||st.kind==='all'||x.tag===st.kind))}
 function filtered(){
  const q=$('q').value.trim().toUpperCase();const l=pool().filter(x=>!q||x.base.includes(q));
  l.sort(st.ord==='up'?(a,b)=>b.chg-a.chg:st.ord==='down'?(a,b)=>a.chg-b.chg:(a,b)=>b.vol-a.vol);return l;
 }
 function render(){
  gid=0;L=filtered();const now=Date.now();
- $('count').textContent=`${L.length} ${st.mk==='futures'?'futuros'+(st.kind!=='all'?' '+st.kind:''):'pares spot'}${+st.minv?' · vol. > '+fv(+st.minv):''}`;
+ $('count').textContent=`${L.length} ${st.mk==='futures'?'futuros'+(st.kind!=='all'?' '+st.kind:''):'pares spot'}${+st.minv?' · vol. > '+fv(+st.minv):''}${st.liq?' · solo líquidas':''}`;
  $('upd').textContent=lastMsg?'Último dato '+new Date(lastMsg).toLocaleTimeString('es-AR'):'';
  tape();
  if(!M[st.mk].size)return;
  if(!L.length){$('rows').innerHTML='<div class="msg">Nada coincide con el filtro. Probá bajar el volumen mínimo o borrar la búsqueda.</div>';$('more').hidden=true;hero();return}
  $('rows').innerHTML=L.slice(0,shown).map(x=>`<button class="row" data-s="${esc(x.sym)}" aria-current="${sel&&sel.sym===x.sym}">
-  <span class="who">${av(x.base)}<span class="nm"><b>${esc(x.base)}<small>/${esc(x.quote)}</small>${st.mk==='futures'?`<span class="tag${x.tag==='TradFi'?' t':''}">${x.tag==='TradFi'?'TradFi':'Perp'}</span>`:''}</b><span>Vol ${esc(fv(x.vol))}</span></span></span>
+  <span class="who">${av(x.base)}<span class="nm"><b>${esc(x.base)}<small>/${esc(x.quote)}</small>${st.mk==='futures'?`<span class="tag${x.tag==='TradFi'?' t':''}">${x.tag==='TradFi'?'Acción/ETF':'Perp'}</span>`:''}${thin(x)?'<span class="tag w">Poca liquidez</span>':''}</b><span>Vol ${esc(fv(x.vol))}${x.spr!=null?' · spread '+esc(pct(x.spr,2).replace('+','')):''}</span></span></span>
   ${area(x.spark,x.price,110,34)}
   <span class="pr tn ${x.flash&&now-x.ft<1200?x.flash:''}">${esc(fp(x.price))}</span>
   <span class="chg tn ${x.chg>0?'u':x.chg<0?'d':'z'}">${esc(pct(x.chg))}</span></button>`).join('');
@@ -343,8 +357,8 @@ function makeChart(){
 }
 async function select(sym){
  const mk=st.mk,x=M[mk].get(sym);if(!x)return;sel={sym,mk};const tok=++detTok;
- $('dWho').innerHTML=`${av(x.base)}<h3>${esc(x.base)}<small>${esc(x.quote)} · ${mk==='futures'?(x.tag==='TradFi'?'Futuro TradFi':'Perpetuo'):'Spot'}</small></h3>`;
- x.extra=null;liveDetail(x);$('dN').textContent='';
+ $('dWho').innerHTML=`${av(x.base)}<h3>${esc(x.base)}<small>${esc(x.quote)} · ${mk==='futures'?(x.tag==='TradFi'?'Futuro sobre acción/ETF'+(x.ut?' ('+esc(x.ut)+')':''):'Perpetuo'):'Spot'}</small></h3>`;
+ x.extra=null;liveDetail(x);$('dN').innerHTML=costNote(x,mk);
  if(!chart&&!makeChart())$('dc').innerHTML='<p class="msg">No cargó la librería de gráficos.</p>';
  try{const k=await get(`${SRC[mk].rest}/klines?symbol=${sym}&interval=${dtf}&limit=${LIM[dtf]}`);if(tok!==detTok)return;
   K=k.map(r=>({time:r[0]/1000,open:+r[1],high:+r[2],low:+r[3],close:+r[4],v:+r[5]}));
@@ -358,23 +372,31 @@ function liveDetail(x){
  if(cs&&K.length){const last=K.at(-1);last.close=x.price;last.high=Math.max(last.high,x.price);last.low=Math.min(last.low,x.price);const {v,...c}=last;cs.update(c)}
  const pos=x.high>x.low?Math.max(0,Math.min(100,(x.price-x.low)/(x.high-x.low)*100)):50;
  $('rI').style.left=pos+'%';$('rLo').textContent='Mín '+fp(x.low);$('rHi').textContent='Máx '+fp(x.high);
- const t=[['Volumen 24 h',fv(x.vol)+' USDT'],['Apertura 24 h',fp(x.open)],['En el rango',Math.round(pos)+'%']].concat(x.extra||[]);
+ const mk=sel?sel.mk:st.mk,rc=rtCost(x,mk);
+ const t=[['Volumen 24 h',fv(x.vol)+' USDT'],['Apertura 24 h',fp(x.open)],['En el rango',Math.round(pos)+'%'],['Spread',x.spr!=null?pct(x.spr,3).replace('+',''):'—'],['Operaciones 24 h',x.n!=null&&isFinite(x.n)?fv(x.n):'—'],['Costo ida y vuelta',x.spr!=null?'≈ '+pct(rc,2).replace('+',''):'—']].concat(x.extra||[]);
  $('dS').innerHTML=t.map(([a,b])=>`<div>${esc(a)}<b class="tn">${esc(b)}</b></div>`).join('');
 }
 async function extras(x,mk,tok){
  if(mk==='futures'){
   try{const [pi,oi]=await Promise.all([get(`${SRC.futures.rest}/premiumIndex?symbol=${x.sym}`),get(`${SRC.futures.rest}/openInterest?symbol=${x.sym}`)]);if(tok!==detTok)return;
    const fr=+pi.lastFundingRate*100;x.extra=[['Funding 8 h',pct(fr,4)],['Interés abierto',fv(+oi.openInterest*x.price)+' USDT'],['Precio índice',fp(+pi.indexPrice)]];
-   $('dN').innerHTML=`Funding ${fr>0?'<b class="up">positivo</b>: los largos pagan a los cortos':'<b class="down">negativo</b>: los cortos pagan a los largos'}.${hasApi?` <a href="/analisis?s=${encodeURIComponent(x.base)}&p=${encodeURIComponent(x.sym)}&m=fut">Análisis completo →</a>`:''}`;
+   $('dN').innerHTML=`${costNote(x,mk)}Funding ${fr>0?'<b class="up">positivo</b>: los largos pagan a los cortos':'<b class="down">negativo</b>: los cortos pagan a los largos'}.${hasApi?` <a href="/analisis?s=${encodeURIComponent(x.base)}&p=${encodeURIComponent(x.sym)}&m=fut">Análisis completo →</a>`:''}`;
   }catch(e){}
- }else if(hasApi)$('dN').innerHTML=`<a href="/analisis?s=${encodeURIComponent(x.base)}&p=${encodeURIComponent(x.sym)}&m=spot">Análisis completo →</a>`;
+ }else $('dN').innerHTML=costNote(x,mk)+(hasApi?`<a href="/analisis?s=${encodeURIComponent(x.base)}&p=${encodeURIComponent(x.sym)}&m=spot">Análisis completo →</a>`:'');
  if(tok===detTok)liveDetail(x);
+}
+function costNote(x,mk){
+ let s='';
+ if(x.spr!=null)s+=`Para no perder plata el precio tiene que moverse más de <b>${esc(pct(rtCost(x,mk),2).replace('+',''))}</b> a tu favor (comisión estimada de entrada y salida más el spread de ahora). `;
+ if(thin(x))s+='<b class="down">Poca liquidez</b>: el cambio de 24 h puede salir de pocas operaciones y el precio real al vender puede ser peor. ';
+ if(x.tag==='TradFi')s+='Sigue a una acción o ETF de bolsa: fuera del horario de esa bolsa el precio casi no se mueve y salta al abrir, y ese salto entra en el % de 24 h. ';
+ return s;
 }
 $('dtf').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;dtf=b.dataset.i;[...$('dtf').children].forEach(z=>z.setAttribute('aria-pressed',z===b));if(sel)select(sel.sym)});
 
 // ---- controles ----
 function setSeg(id,v){[...$(id).children].forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===v))}
-function syncCtrl(){setSeg('mk',st.mk);setSeg('kind',st.kind);setSeg('ord',st.ord);$('minv').value=st.minv;$('kind').hidden=st.mk!=='futures';ls.set('arbrador_mkt2',st)}
+function syncCtrl(){setSeg('mk',st.mk);setSeg('kind',st.kind);setSeg('ord',st.ord);setSeg('liq',st.liq?'1':'0');$('minv').value=st.minv;$('kind').hidden=st.mk!=='futures';ls.set('arbrador_mkt2',st)}
 async function start(){
  $('err').innerHTML='';$('rows').innerHTML='<div class="msg">Cargando…</div>';sel=null;
  try{await snapshot(st.mk)}catch(e){$('err').innerHTML=`<p class="err">No pude conectarme con Binance (${esc(e.name==='AbortError'?'tardó demasiado':e.message)}). Revisá tu conexión; se reintenta solo.</p>`;setTimeout(start,15000);return}
@@ -382,6 +404,8 @@ async function start(){
 }
 const pick=(id,key)=>$(id).addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const was=st.mk;st[key]=b.dataset.v;shown=40;syncCtrl();if(key==='mk'&&was!==st.mk){start()}else{sel=null;render()}});
 pick('mk','mk');pick('kind','kind');pick('ord','ord');
+$('liq').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;st.liq=b.dataset.v==='1';shown=40;syncCtrl();sel=null;render()});
+setInterval(()=>{if(!document.hidden&&M[st.mk].size)books(st.mk).catch(()=>{})},15000);
 $('minv').onchange=e=>{st.minv=e.target.value;syncCtrl();sel=null;render()};
 $('q').oninput=()=>{shown=40;render()};
 $('more').onclick=()=>{shown+=40;render()};
